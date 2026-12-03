@@ -110,10 +110,35 @@ pub fn search(
     // keystroke. Now only the `limit` hits shown get them (SPEC §14.31).
     match &primary {
         Some((table, m)) => {
+            // (0.19.1) Order shown (SPEC §14.31): files whose *name* has
+            // every term first, then by how high their folder is in its
+            // watch folder / organized root (shallow first), then BM25.
+            // Substring, like the trigram index (also for short terms:
+            // `등록` is inside `사업자등록증` though not a word prefix).
+            let mut name_hit = Vec::new();
+            for t in q
+                .terms
+                .iter()
+                .filter(|t| t.chars().any(char::is_alphanumeric))
+            {
+                name_hit.push("instr(lower(f.name), lower(?)) > 0");
+                params.push(t.clone().into());
+            }
+            if name_hit.is_empty() {
+                name_hit.push("0");
+            }
+            let name_hit = name_hit.join(" AND ");
+            let sep = std::path::MAIN_SEPARATOR.to_string();
             sql.push_str(&format!(
-                "SELECT {FILE_COLS}, bm25({table}, 3.0, 1.0) AS rank \
-                 FROM {table} JOIN files f ON f.id = {table}.rowid WHERE {table} MATCH ?"
+                "SELECT {FILE_COLS}, bm25({table}, 3.0, 1.0) AS rank, \
+                 ({name_hit}) AS name_hit, \
+                 (length(f.path) - length(replace(f.path, ?, ''))) \
+                   - COALESCE(length(r.path) - length(replace(r.path, ?, '')), 0) AS depth \
+                 FROM {table} JOIN files f ON f.id = {table}.rowid \
+                 LEFT JOIN roots r ON r.id = f.root_id WHERE {table} MATCH ?"
             ));
+            params.push(sep.clone().into());
+            params.push(sep.into());
             params.push(m.clone().into());
             if *table == "files_fts" {
                 if let Some(w) = &word_match {
@@ -134,7 +159,7 @@ pub fn search(
     push_filters(q, &mut sql, &mut params)?;
 
     sql.push_str(if primary.is_some() {
-        " ORDER BY rank, f.mtime DESC LIMIT ?"
+        " ORDER BY name_hit DESC, depth, rank, f.mtime DESC LIMIT ?"
     } else {
         " ORDER BY f.mtime DESC LIMIT ?"
     });
@@ -389,6 +414,11 @@ mod tests {
     }
 
     fn store_with(docs: &[(&str, &str)]) -> Store {
+        store_at(docs)
+    }
+
+    /// Docs at relative paths (`a/b/x.txt`, name = last part).
+    fn store_at(docs: &[(&str, &str)]) -> Store {
         let s = Store::open_in_memory().unwrap();
         let root = s
             .upsert_root(&root(), RootKind::Local, false, true)
@@ -396,10 +426,10 @@ mod tests {
         for (name, body) in docs {
             s.upsert_file(
                 &NewFile {
-                    path: self::root().join(name),
+                    path: name.split('/').fold(self::root(), |p, c| p.join(c)),
                     root_id: root,
-                    name: name.to_string(),
-                    ext: Path::new(name)
+                    name: name.rsplit('/').next().unwrap().to_string(),
+                    ext: Path::new(name.rsplit('/').next().unwrap())
                         .extension()
                         .map(|e| e.to_string_lossy().into_owned()),
                     mime: None,
@@ -562,6 +592,36 @@ mod tests {
                 .unwrap()
                 .len(),
             50
+        );
+    }
+    /// (0.19.1) Order: name matches first, then shallow folders, then BM25.
+    #[test]
+    fn name_first_then_shallow_folders() {
+        let busy = "사업자 사업자 사업자 사업자 사업자 등록";
+        let s = store_at(&[
+            ("고객/가람/2026/깊은 사업자등록증.pdf", "등록증"),
+            ("고객/사업자 사본.pdf", ""),
+            ("본문만 많음.txt", busy),
+            ("고객/가람/본문 깊음.txt", busy),
+        ]);
+        let hits = search(&s, &Query::parse("사업자"), &SearchOptions::default()).unwrap();
+        let names: Vec<&str> = hits.iter().map(|h| h.file.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "사업자 사본.pdf",
+                "깊은 사업자등록증.pdf",
+                "본문만 많음.txt",
+                "본문 깊음.txt"
+            ]
+        );
+        // Short (word-table) terms too.
+        let hits = search(&s, &Query::parse("사업자 등록"), &SearchOptions::default()).unwrap();
+        assert_eq!(
+            hits[0].file.name,
+            "깊은 사업자등록증.pdf",
+            "{:?}",
+            hits.iter().map(|h| &h.file.name).collect::<Vec<_>>()
         );
     }
 }
