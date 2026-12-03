@@ -82,6 +82,8 @@ export const searchFolders = (query: string, limit = 30, customer: string | null
   invoke<FolderHit[]>("search_folders", { query, limit, customer });
 
 /** (0.19.1) Stop the search still running in the app (중단 · Esc · 닫기). */
+/** (0.21.2) Index being re-scanned / gone files the last search dropped. */
+export const searchIndexState = () => invoke<{ indexing: boolean; pruned: number }>("search_index_state");
 export const stopSearch = () => invoke<void>("stop_search");
 
 export const searchSemantic = (query: string, limit = 50, customer: string | null = null) =>

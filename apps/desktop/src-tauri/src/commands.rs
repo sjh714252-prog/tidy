@@ -347,8 +347,14 @@ pub async fn search(
         // indexed leave the index here and the search runs again, so the
         // list never offers a file that is not there (SPEC §14.33). An
         // unreachable NAS / drive does not count as gone.
+        // (0.21.2) Until a page holds no gone file — after Explorer moved
+        // a whole tree, the first pages can all be stale and stopping
+        // after three rounds showed "파일 0건" while the real files
+        // were further down. Bounded by time, not rounds.
+        let started = std::time::Instant::now();
+        let mut pruned = 0usize;
         let mut hits = Vec::new();
-        for round in 0..3 {
+        for round in 0.. {
             hits = state.with_search(round == 0, |store| {
                 fts_search(store, &q, &search_opts(limit))
             })?;
@@ -360,17 +366,50 @@ pub async fn search(
             if gone.is_empty() {
                 break;
             }
-            tracing::info!("검색: 없어진 파일 {}개를 인덱스에서 뺌", gone.len());
+            pruned += gone.len();
             state.with_search(false, |store| {
                 gone.iter()
                     .try_for_each(|p| store.remove_file(p).map(|_| ()))
             })?;
-            crate::watch::refresh_index_soon(&app);
             hits.retain(|h| !gone.contains(&h.file.path));
+            if started.elapsed() >= PRUNE_BUDGET {
+                break;
+            }
         }
+        if pruned > 0 {
+            tracing::info!("검색: 없어진 파일 {pruned}개를 인덱스에서 뺌");
+            crate::watch::refresh_index_soon(&app);
+        }
+        state
+            .search_pruned
+            .store(pruned, std::sync::atomic::Ordering::Relaxed);
         Ok(hits.into_iter().map(hit_dto).collect())
     })
     .await
+}
+
+/// (0.21.2) Time a search may spend dropping gone files before it shows
+/// what it has (the index refresh catches up behind it).
+const PRUNE_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// (0.21.2) Whether the index is being re-scanned and how many gone files
+/// the last search dropped, so the search window can say results may be
+/// missing and search again when the scan ends (SPEC §14.33).
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchIndexState {
+    pub indexing: bool,
+    pub pruned: usize,
+}
+
+#[tauri::command]
+pub async fn search_index_state(app: AppHandle) -> CmdResult<SearchIndexState> {
+    use std::sync::atomic::Ordering;
+    let state = app.state::<AppState>();
+    Ok(SearchIndexState {
+        indexing: state.indexing.load(Ordering::SeqCst),
+        pruned: state.search_pruned.load(Ordering::Relaxed),
+    })
 }
 
 /// (0.21.0) Folders whose name has the search words, shown in their own
