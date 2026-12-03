@@ -9,7 +9,6 @@ use std::time::Duration;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 use tidy_core::ai::AiAvailability;
-use tidy_core::config::RootKind;
 use tidy_core::engine::Action;
 use tidy_core::index::{jobs_from_config, Indexer};
 use tidy_core::mover::{ProgressFn, TransferProgress};
@@ -375,6 +374,20 @@ fn on_event(app: &AppHandle, ev: WatchEvent<'_>) {
 /// (startup, settings change, tray "지금 인덱싱"). Unchanged files cost
 /// one stat each. Uses its own DB connection and small write batches so the
 /// watch loop is never blocked for long.
+/// (0.21.1) Search found indexed files that are gone: re-check the index
+/// in the background, at most once every 10 minutes.
+pub fn refresh_index_soon(app: &AppHandle) {
+    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    {
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_some_and(|t| t.elapsed() < Duration::from_secs(600)) {
+            return;
+        }
+        *last = Some(std::time::Instant::now());
+    }
+    spawn_index(app);
+}
+
 pub fn spawn_index(app: &AppHandle) {
     let state = app.state::<AppState>();
     if state.indexing.swap(true, Ordering::SeqCst) {
@@ -432,22 +445,18 @@ pub fn spawn_index(app: &AppHandle) {
         .expect("spawn index thread");
 }
 
-/// NAS folders with a `content_index_window` get their body text indexed
-/// inside that window: re-run the (incremental) background index hourly
-/// while such a folder is configured.
+/// (0.21.1) Re-check every indexed folder hourly (incremental: unchanged
+/// files are only stat'ed): picks up what was moved, renamed or deleted
+/// in Explorer, also in the organized folders, which are not watched
+/// (SPEC §14.33). NAS folders with a `content_index_window` get their body
+/// text inside that window through the same run.
 pub fn spawn_content_window_timer(app: &AppHandle) {
     let app = app.clone();
     std::thread::Builder::new()
         .name("tidy-index-timer".into())
         .spawn(move || loop {
             std::thread::sleep(Duration::from_secs(3600));
-            let cfg = app.state::<AppState>().config();
-            let windowed = cfg.watches.iter().any(|w| {
-                w.kind == RootKind::Network && w.index_content && w.content_index_window.is_some()
-            });
-            if windowed {
-                spawn_index(&app);
-            }
+            spawn_index(&app);
         })
         .expect("spawn index timer thread");
 }

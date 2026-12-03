@@ -56,9 +56,23 @@ pub fn search_folders(
     if terms.is_empty() || file_filters || limit == 0 {
         return Ok(Vec::new());
     }
-    let mut sql = String::from(
-        "SELECT f.path, f.mtime, r.path FROM files f JOIN roots r ON r.id = f.root_id WHERE 1",
-    );
+    // (0.21.1) Depth counts from the *outermost* registered root holding a
+    // file: files Tidy moved one by one also register their own folder
+    // (`정리/이미지/2026/02`) as a small root.
+    let roots: Vec<PathBuf> = {
+        let mut st = store.conn().prepare("SELECT path FROM roots")?;
+        let rows = st.query_map([], |r| r.get::<_, String>(0))?;
+        rows.map(|r| r.map(PathBuf::from))
+            .collect::<Result<_, _>>()?
+    };
+    let outermost = |p: &Path| -> Option<&Path> {
+        roots
+            .iter()
+            .filter(|r| p.starts_with(r))
+            .min_by_key(|r| r.components().count())
+            .map(PathBuf::as_path)
+    };
+    let mut sql = String::from("SELECT f.path, f.mtime FROM files f WHERE 1");
     let mut params: Vec<Value> = Vec::new();
     for t in &terms {
         sql.push_str(" AND instr(lower(f.path), ?) > 0");
@@ -75,16 +89,12 @@ pub fn search_folders(
     let mut found: HashMap<PathBuf, (u64, i64, usize)> = HashMap::new();
     let mut stmt = store.conn().prepare(&sql)?;
     let rows = stmt.query_map(rusqlite::params_from_iter(params), |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, i64>(1)?,
-            r.get::<_, String>(2)?,
-        ))
+        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
     })?;
     for row in rows {
-        let (path, mtime, root) = row?;
-        let root = Path::new(&root);
-        let Some(parent) = Path::new(&path).parent() else {
+        let (path, mtime) = row?;
+        let path = Path::new(&path);
+        let (Some(parent), Some(root)) = (path.parent(), outermost(path)) else {
             continue;
         };
         for dir in parent.ancestors() {

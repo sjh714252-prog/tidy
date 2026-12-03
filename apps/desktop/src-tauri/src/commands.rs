@@ -342,7 +342,32 @@ pub async fn search(
             return Ok(Vec::new());
         }
         let state = app.state::<AppState>();
-        let hits = state.with_search(true, |store| fts_search(store, &q, &search_opts(limit)))?;
+        let roots = state.config().queue_roots();
+        // (0.21.1) Files deleted or moved away in Explorer since they were
+        // indexed leave the index here and the search runs again, so the
+        // list never offers a file that is not there (SPEC §14.33). An
+        // unreachable NAS / drive does not count as gone.
+        let mut hits = Vec::new();
+        for round in 0..3 {
+            hits = state.with_search(round == 0, |store| {
+                fts_search(store, &q, &search_opts(limit))
+            })?;
+            let gone: Vec<std::path::PathBuf> = hits
+                .iter()
+                .filter(|h| tidy_core::pending::is_gone(&h.file.path, &roots))
+                .map(|h| h.file.path.clone())
+                .collect();
+            if gone.is_empty() {
+                break;
+            }
+            tracing::info!("검색: 없어진 파일 {}개를 인덱스에서 뺌", gone.len());
+            state.with_search(false, |store| {
+                gone.iter()
+                    .try_for_each(|p| store.remove_file(p).map(|_| ()))
+            })?;
+            crate::watch::refresh_index_soon(&app);
+            hits.retain(|h| !gone.contains(&h.file.path));
+        }
         Ok(hits.into_iter().map(hit_dto).collect())
     })
     .await
@@ -362,9 +387,17 @@ pub async fn search_folders(
             return Ok(Vec::new());
         };
         let limit = limit.unwrap_or(30) as usize;
-        app.state::<AppState>().with_search(false, |store| {
+        let mut found = app.state::<AppState>().with_search(false, |store| {
             tidy_core::search::search_folders(store, &q, limit, MARK_START, MARK_END)
-        })
+        })?;
+        // (0.21.1) A folder removed in Explorer: not offered; the index
+        // catches up in the background.
+        let before = found.len();
+        found.retain(|f| f.path.is_dir());
+        if found.len() < before {
+            crate::watch::refresh_index_soon(&app);
+        }
+        Ok(found)
     })
     .await
 }
@@ -521,17 +554,34 @@ pub async fn open_path(app: AppHandle, path: String) -> CmdResult<Option<String>
     if crate::about::e2e_record(&format!("open:{path}")) {
         return Ok(None);
     }
+    missing_check(&path)?;
     app.opener()
         .open_path(path, None::<&str>)
         .map_err(|e| e.to_string())?;
     Ok(None)
 }
 
+/// (0.21.1) Say it plainly instead of handing Windows a path it then
+/// reports as not found (SPEC §14.33). The search window re-runs the
+/// search on this (`MISSING_MARK`), which drops the file from the index.
+fn missing_check(path: &str) -> CmdResult<()> {
+    if Path::new(path).exists() {
+        return Ok(());
+    }
+    Err(format!(
+        "{MISSING_MARK}{path}\n이 자리에 없습니다 — 다른 곳으로 옮겨졌거나 지워졌습니다(드라이브·NAS가 연결되지 않았을 수도 있습니다)."
+    ))
+}
+
+/// Start of the error `open_path` / `reveal_path` give for a missing path.
+pub const MISSING_MARK: &str = "찾을 수 없음: ";
+
 #[tauri::command]
 pub async fn reveal_path(app: AppHandle, path: String) -> CmdResult<()> {
     if crate::about::e2e_record(&format!("reveal:{path}")) {
         return Ok(());
     }
+    missing_check(&path)?;
     app.opener()
         .reveal_item_in_dir(PathBuf::from(path))
         .map_err(|e| e.to_string())

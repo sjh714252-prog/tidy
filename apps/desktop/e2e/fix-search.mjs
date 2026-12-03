@@ -6,6 +6,8 @@
 //   D. ✕ closes the window (stops whatever is running)
 //   F. (0.21.0) groups: 파일 이름 → 폴더 → 내용에만 있음, 📄/📁 marks, a
 //      folder row's preview, the resize grip
+//   G. (0.21.1) a file / folder deleted in Explorer leaves the list (and
+//      the index) on the next search
 //   E. (0.19.1) a search that would never end (huge index) stops in the
 //      app: by stop_search ([중단]·Esc·✕ send it), and by a newer query,
 //      which then answers at once instead of queueing behind it
@@ -175,6 +177,24 @@ const rows = s.locator(".results li[data-i]");
   ok("F", "아래줄 = 파일 N건 · 폴더 N개", /파일 \d+건 · 폴더 1개/.test(foot), foot);
   ok("F", "크기 조절 손잡이", await s.locator("[data-testid=search-grip]").isVisible());
   await s.screenshot({ path: path.join(SHOT, "fix-search-F.png") });
+}
+
+// G. (0.21.1) deleted outside Tidy → gone from the list and the index
+{
+  fs.rmSync(path.join(ORG, "문서", "사업자등록증.txt"));
+  fs.rmSync(path.join(ORG, "가람 사업자 서류"), { recursive: true });
+  await input.fill("");
+  await sleep(200);
+  await input.fill("사업자");
+  await waitFor(async () => (await rows.count()) > 0, 5000, 100);
+  await sleep(800);
+  const names = (await rows.allInnerTexts()).join(" | ").replace(/\n/g, " ");
+  ok("G", "지운 파일은 목록에 없음", !names.includes("사업자등록증.txt"), names);
+  ok("G", "지운 폴더는 목록에 없음", (await s.locator("[data-testid=group-folder]").count()) === 0, names);
+  ok("G", "남은 파일은 그대로", names.includes("회의 메모.txt"), names);
+  const db = await bridge("search", { query: "사업자등록증", limit: 10 });
+  ok("G", "인덱스에서도 빠짐", db.length === 0, JSON.stringify(db.map((h) => h.name)));
+  await s.screenshot({ path: path.join(SHOT, "fix-search-G.png") });
 }
 
 // D. ✕ closes the window

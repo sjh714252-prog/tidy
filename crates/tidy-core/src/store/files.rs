@@ -76,6 +76,15 @@ impl Store {
         )?)
     }
 
+    /// Largest `last_seen_at` of any file (0 if none).
+    pub fn max_last_seen_all(&self) -> Result<i64, StoreError> {
+        Ok(self.conn().query_row(
+            "SELECT COALESCE(MAX(last_seen_at), 0) FROM files",
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
     /// Forget a root and (via `ON DELETE CASCADE`) every file under it.
     pub fn remove_root(&self, path: &Path) -> Result<(), StoreError> {
         let n = self
@@ -173,6 +182,27 @@ impl Store {
         Ok(self.conn().execute(
             "DELETE FROM files WHERE root_id = ?1 AND last_seen_at < ?2",
             params![root_id, seen_at],
+        )?)
+    }
+
+    /// (0.21.1) After a full walk of `root` (`root_id`): drop the rows of
+    /// files under it that belong to *nested, unwatched* roots (folders
+    /// registered one file at a time) and were not seen in that walk.
+    pub fn remove_unseen_nested(
+        &self,
+        root: &Path,
+        root_id: i64,
+        seen_at: i64,
+    ) -> Result<usize, StoreError> {
+        let mut prefix = path_str(root)?.to_string();
+        if !prefix.ends_with(std::path::MAIN_SEPARATOR) {
+            prefix.push(std::path::MAIN_SEPARATOR);
+        }
+        let n = prefix.chars().count() as i64;
+        Ok(self.conn().execute(
+            "DELETE FROM files WHERE last_seen_at < ?1 AND root_id IN \
+               (SELECT id FROM roots WHERE id != ?2 AND watch = 0 AND substr(path, 1, ?3) = ?4)",
+            params![seen_at, root_id, n, prefix],
         )?)
     }
 
