@@ -201,6 +201,31 @@ pub fn jobs_from_config(cfg: &Config, manual: bool) -> Vec<(PathBuf, IndexOption
             },
         ));
     }
+    // (0.21.1) The organized folders too (`collect` → D:\정리), all the
+    // way down: files land there one by one as Tidy moves them, but what
+    // the user moves, renames or deletes there in Explorer was never
+    // looked at again, so search kept showing files that were gone
+    // (SPEC §14.33). Skipped when a recursive job already covers it.
+    for w in &cfg.watches {
+        let anchor = w.anchor();
+        if anchor == w.path.as_path() || anchor.as_os_str().is_empty() {
+            continue;
+        }
+        let covered = jobs
+            .iter()
+            .any(|(p, o)| anchor == p.as_path() || (o.recursive && anchor.starts_with(p)));
+        if covered {
+            continue;
+        }
+        jobs.push((
+            anchor.to_path_buf(),
+            IndexOptions {
+                recursive: true,
+                watch: false,
+                ..IndexOptions::for_watch(cfg, w, manual, now)
+            },
+        ));
+    }
     jobs
 }
 
@@ -271,7 +296,12 @@ impl<'a> Indexer<'a> {
             .upsert_root(&root, opts.kind, opts.watch, opts.index_content)?;
         // Strictly increasing per root, so "not seen in this run" is exact
         // even when two runs fall in the same second.
-        let seen_at = now().max(self.store.max_last_seen(root_id)? + 1);
+        let mut seen_at = now().max(self.store.max_last_seen(root_id)? + 1);
+        if opts.recursive {
+            // Nested small roots are judged by this run too (see the end):
+            // newer than anything seen before, wherever.
+            seen_at = seen_at.max(self.store.max_last_seen_all()? + 1);
+        }
 
         let mut report = IndexReport {
             root: root.clone(),
@@ -330,6 +360,12 @@ impl<'a> Indexer<'a> {
             }
         }
         report.removed = self.store.remove_unseen(root_id, seen_at)? as u64;
+        if opts.recursive {
+            // Rows of files indexed one by one (a move into a folder no
+            // root covered registers that folder as its own small root)
+            // that this walk no longer found.
+            report.removed += self.store.remove_unseen_nested(&root, root_id, seen_at)? as u64;
+        }
         tx.commit().map_err(StoreError::from)?;
         report.elapsed_ms = started.elapsed().as_millis() as u64;
         Ok(report)

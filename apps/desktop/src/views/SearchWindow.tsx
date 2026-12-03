@@ -114,7 +114,15 @@ export function SearchWindow() {
       else await ipc.openPath(target);
       hide();
     } catch (e) {
-      alert(String(e));
+      const msg = String(e);
+      // (0.21.1) Gone since it was indexed: search again (the app drops
+      // it from the index) and say why it vanished from the list.
+      if (msg.includes("찾을 수 없음: ")) {
+        setQuery(query);
+        alert(`${msg.replace(/^Error: /, "")}\n\n목록을 새로 고쳤습니다.`);
+      } else {
+        alert(msg);
+      }
     }
   };
 
