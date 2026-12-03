@@ -76,6 +76,9 @@ export const showWindow = (which: string) => invoke<void>("show_window", { which
 export const search = (query: string, limit = 50, customer: string | null = null) =>
   invoke<SearchHit[]>("search", { query, limit, customer });
 /** Words + meaning; falls back to words only (with a note) without a model. */
+/** (0.19.1) Stop the search still running in the app (중단 · Esc · 닫기). */
+export const stopSearch = () => invoke<void>("stop_search");
+
 export const searchSemantic = (query: string, limit = 50, customer: string | null = null) =>
   invoke<SearchResult>("search_semantic", { query, limit, customer });
 export const semanticStatus = () => invoke<SemanticStatus>("semantic_status");

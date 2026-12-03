@@ -137,6 +137,7 @@ pub fn run() {
             commands::show_window,
             commands::search,
             commands::search_semantic,
+            commands::stop_search,
             onboarding::wizard_info,
             onboarding::preview_rules,
             onboarding::finish_onboarding,

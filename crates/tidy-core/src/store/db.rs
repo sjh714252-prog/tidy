@@ -39,6 +39,18 @@ pub enum StoreError {
     UnknownRoot(PathBuf),
 }
 
+impl StoreError {
+    /// The query was stopped ([`Store::interrupt_handle`] or a deadline).
+    pub fn is_interrupted(&self) -> bool {
+        matches!(
+            self,
+            StoreError::Sqlite {
+                source: rusqlite::Error::SqliteFailure(f, _)
+            } if f.code == rusqlite::ErrorCode::OperationInterrupted
+        )
+    }
+}
+
 fn is_disk_io(e: &rusqlite::Error) -> bool {
     matches!(
         e,
@@ -416,6 +428,37 @@ impl Store {
 
     pub(crate) fn conn(&self) -> &Connection {
         &self.conn
+    }
+
+    /// Stops the query running on this connection, from another thread
+    /// (a search the user stopped or typed past). No effect when idle.
+    pub fn interrupt_handle(&self) -> rusqlite::InterruptHandle {
+        self.conn.get_interrupt_handle()
+    }
+
+    /// e2e only: a query that never ends on its own (stands in for a
+    /// search over a huge index, to check that [중단] really stops it).
+    #[doc(hidden)]
+    pub fn endless_query_for_test(&self) -> Result<(), StoreError> {
+        self.conn.query_row(
+            "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) \
+             SELECT count(*) FROM c",
+            [],
+            |_| Ok(()),
+        )?;
+        Ok(())
+    }
+
+    /// Queries on this connection give up (an "interrupted" error, see
+    /// [`StoreError::is_interrupted`]) once `deadline` passes; `None` = no limit.
+    pub fn set_deadline(&self, deadline: Option<std::time::Instant>) -> Result<(), StoreError> {
+        match deadline {
+            Some(d) => self
+                .conn
+                .progress_handler(10_000, Some(move || std::time::Instant::now() >= d))?,
+            None => self.conn.progress_handler(0, None::<fn() -> bool>)?,
+        }
+        Ok(())
     }
 
     /// Database file (so the indexer never indexes its own DB/WAL files).

@@ -550,8 +550,12 @@ fn fuse(
         scored.insert(*id, (add, hit));
     }
     let mut out: Vec<(f64, SearchHit)> = scored.into_values().collect();
+    // (0.19.1) Files whose name matched stay first, as in word search.
+    let in_name = |h: &SearchHit| matches!(h.matched_in, MatchedIn::Name | MatchedIn::Both);
     out.sort_by(|a, b| {
-        b.0.total_cmp(&a.0)
+        in_name(&b.1)
+            .cmp(&in_name(&a.1))
+            .then_with(|| b.0.total_cmp(&a.0))
             .then_with(|| b.1.file.mtime.cmp(&a.1.file.mtime))
     });
     Ok(out
