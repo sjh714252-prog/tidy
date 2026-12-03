@@ -4,6 +4,8 @@
 //      still answers (it reads through its own connection)
 //   C. a slow search shows [중단]; clicking it stops waiting; Esc does too
 //   D. ✕ closes the window (stops whatever is running)
+//   F. (0.21.0) groups: 파일 이름 → 폴더 → 내용에만 있음, 📄/📁 marks, a
+//      folder row's preview, the resize grip
 //   E. (0.19.1) a search that would never end (huge index) stops in the
 //      app: by stop_search ([중단]·Esc·✕ send it), and by a newer query,
 //      which then answers at once instead of queueing behind it
@@ -23,6 +25,7 @@ const SHOT = path.join(S, "shots");
 fs.mkdirSync(SHOT, { recursive: true });
 
 const results = [];
+let foot2;
 const ok = (step, what, pass, note = "") => {
   results.push({ step, what, pass, note });
   console.log(`${pass ? "PASS" : "FAIL"} [${step}] ${what} ${note}`);
@@ -49,6 +52,7 @@ await s.waitForSelector(".search-input");
 await sleep(800);
 const input = s.locator(".search-input");
 const foot = s.locator(".search-foot");
+foot2 = async () => (await foot.innerText()).replace(/\n/g, " ");
 const rows = s.locator(".results li[data-i]");
 
 // A. no NAS configured
@@ -134,6 +138,43 @@ const rows = s.locator(".results li[data-i]");
   // The [중단] button tells the app too (C above clicked it)
   ok("E", "[중단]·Esc가 앱에 stop_search를 보냄", stopCalls.length >= 2, `${stopCalls.length}번`);
   await s.screenshot({ path: path.join(SHOT, "fix-search-E.png") });
+}
+
+// F. (0.21.0) files by name, then folders, then body-only files
+{
+  fs.mkdirSync(path.join(ORG, "가람 사업자 서류"), { recursive: true });
+  fs.writeFileSync(path.join(ORG, "가람 사업자 서류", "등록증 사본.txt"), "등록 번호 확인용");
+  fs.writeFileSync(path.join(ORG, "문서", "사업자등록증.txt"), "등록증");
+  fs.writeFileSync(path.join(ORG, "문서", "회의 메모.txt"), "다음 주 사업자 번호 확인");
+  await bridge("index_now", {});
+  const indexed = await waitFor(
+    async () => (await bridge("search_folders", { query: "사업자", limit: 10 })).length > 0 &&
+      (await bridge("search", { query: "사업자", limit: 10 })).length >= 2,
+    30000,
+  );
+  ok("F", "새 파일·폴더가 인덱스에 들어감", indexed);
+  await input.fill("");
+  await sleep(200);
+  await input.fill("사업자");
+  await waitFor(async () => (await s.locator("[data-testid=group-folder]").count()) > 0, 5000, 100);
+  const heads = await s.locator(".results li.group-head").evaluateAll((els) => els.map((e) => e.dataset.testid));
+  ok("F", "묶음 순서 = 파일 이름 → 폴더 → 내용에만 있음", JSON.stringify(heads) === JSON.stringify(["group-name", "group-folder", "group-body"]), JSON.stringify(heads));
+  const kinds = await rows.evaluateAll((els) => els.map((e) => e.dataset.kind));
+  const firstFolder = kinds.indexOf("folder");
+  ok("F", "파일 이름 줄 다음에 폴더 줄", firstFolder > 0 && kinds.slice(0, firstFolder).every((k) => k === "file"), kinds.join(","));
+  const folderRow = rows.nth(firstFolder);
+  const ftxt = await folderRow.innerText();
+  ok("F", "폴더 줄: 📁 + 이름 + 파일 수", ftxt.includes("📁") && ftxt.includes("가람 사업자 서류") && ftxt.includes("파일 1"), ftxt.replace(/\n/g, " "));
+  ok("F", "파일 줄: 📄", (await rows.first().innerText()).includes("📄"));
+  const bodyNames = (await rows.allInnerTexts()).slice(firstFolder + 1).join(" ");
+  ok("F", "본문에만 있는 파일은 맨 뒤", bodyNames.includes("회의 메모.txt"), bodyNames.replace(/\n/g, " "));
+  await folderRow.hover();
+  const note = await s.locator("[data-testid=folder-note]").innerText().catch(() => "");
+  ok("F", "폴더를 고르면 오른쪽에 폴더 안내·열기 버튼", note.includes("폴더") && (await s.locator(".preview").innerText()).includes("폴더 열기"), note);
+  const foot = await foot2();
+  ok("F", "아래줄 = 파일 N건 · 폴더 N개", /파일 \d+건 · 폴더 1개/.test(foot), foot);
+  ok("F", "크기 조절 손잡이", await s.locator("[data-testid=search-grip]").isVisible());
+  await s.screenshot({ path: path.join(SHOT, "fix-search-F.png") });
 }
 
 // D. ✕ closes the window

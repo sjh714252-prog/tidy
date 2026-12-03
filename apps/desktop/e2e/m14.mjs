@@ -325,7 +325,7 @@ const watching = async () => {
   const find = async (q, name) => {
     await s.locator(".search-input").fill(q);
     await sleep(1500);
-    const names = await s.locator(".results li").allInnerTexts();
+    const names = await s.locator(".results li[data-i]").allInnerTexts();
     return names.some((n) => n.includes(name)) ? names.find((n) => n.includes(name)) : `(없음: ${names.join(" / ").slice(0, 120)})`;
   };
   const h1 = await find("응답 시간", "점검 보고.hwp");

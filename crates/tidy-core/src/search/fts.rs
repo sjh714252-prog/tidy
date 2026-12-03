@@ -345,7 +345,11 @@ fn dir_prefix(dir: &std::path::Path) -> Result<String, StoreError> {
     Ok(prefix)
 }
 
-fn push_filters(q: &Query, sql: &mut String, params: &mut Vec<Value>) -> Result<(), StoreError> {
+pub(crate) fn push_filters(
+    q: &Query,
+    sql: &mut String,
+    params: &mut Vec<Value>,
+) -> Result<(), StoreError> {
     if !q.exts.is_empty() {
         let marks = vec!["?"; q.exts.len()].join(", ");
         sql.push_str(&format!(" AND f.ext IN ({marks})"));

@@ -39,6 +39,105 @@ pub fn show_start(app: &AppHandle) {
     }
 }
 
+/// (0.21.0) The search window keeps the size the user gave it (also
+/// across restarts) and does not vanish while being resized (SPEC §14.32).
+mod search_size {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    use serde::{Deserialize, Serialize};
+    use tauri::{LogicalSize, Manager, Window};
+
+    use crate::state::AppState;
+
+    #[derive(Serialize, Deserialize, Clone, Copy)]
+    struct Saved {
+        width: f64,
+        height: f64,
+    }
+
+    /// Last resize (time, logical size).
+    static LAST: Mutex<Option<(Instant, Saved)>> = Mutex::new(None);
+    /// Focus lost within this long of a resize: still resizing, keep it.
+    const RESIZE_GRACE: Duration = Duration::from_millis(800);
+
+    fn file(app: &tauri::AppHandle) -> std::path::PathBuf {
+        app.state::<AppState>()
+            .config_path
+            .with_file_name("search-window.json")
+    }
+
+    pub fn on_resized(window: &Window, size: tauri::PhysicalSize<u32>) {
+        let scale = window.scale_factor().unwrap_or(1.0);
+        let s = Saved {
+            width: size.width as f64 / scale,
+            height: size.height as f64 / scale,
+        };
+        if s.width < 100.0 || s.height < 100.0 {
+            return; // minimized / hidden
+        }
+        let at = Instant::now();
+        *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((at, s));
+        // Saved once the resizing stops (whatever closes the window later).
+        let app = window.app_handle().clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(RESIZE_GRACE);
+            let latest = LAST
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_some_and(|(t, _)| t == at);
+            if latest {
+                save(&app);
+            }
+        });
+    }
+
+    fn resizing() -> bool {
+        LAST.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some_and(|(t, _)| t.elapsed() < RESIZE_GRACE)
+    }
+
+    fn save(app: &tauri::AppHandle) {
+        let last = *LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, s)) = last {
+            if let Ok(json) = serde_json::to_string(&s) {
+                let _ = std::fs::write(file(app), json);
+            }
+        }
+    }
+
+    /// Blur hides the window, unless it came from resizing it or focus
+    /// comes straight back (a click on the window's own edge).
+    pub fn on_blur(window: &Window) {
+        let w = window.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(250));
+            if resizing() || w.is_focused().unwrap_or(false) {
+                return;
+            }
+            let _ = w.hide();
+        });
+    }
+
+    /// At start: the size saved last time.
+    pub fn restore(app: &tauri::AppHandle) {
+        let Some(s) = std::fs::read_to_string(file(app))
+            .ok()
+            .and_then(|t| serde_json::from_str::<Saved>(&t).ok())
+        else {
+            return;
+        };
+        if let Some(w) = app.get_webview_window("search") {
+            let _ = w.set_size(LogicalSize::new(s.width.max(520.0), s.height.max(360.0)));
+        }
+    }
+}
+
+pub use search_size::{
+    on_blur as search_blurred, on_resized as search_resized, restore as restore_search_size,
+};
+
 pub fn show_search(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("search") {
         let _ = w.center();

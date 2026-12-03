@@ -193,6 +193,13 @@ async fn dispatch(app: AppHandle, cmd: &str, args: Value) -> Result<Value, Strin
         )
         .await?),
         "stop_search" => ok(commands::stop_search(app).await?),
+        "search_folders" => ok(commands::search_folders(
+            app,
+            arg(&args, "query")?,
+            arg(&args, "limit")?,
+            arg(&args, "customer")?,
+        )
+        .await?),
         "semantic_status" => ok(commands::semantic_status(app).await?),
         // M15: text recognition.
         "ocr_status" => ok(crate::ocr::ocr_status(app).await?),

@@ -26,6 +26,11 @@ recursive = false
 index_content = true
 mode = "collect"
 organize_root = ${JSON.stringify(ORG)}
+
+# fix-search F (0.21.0): the organized folder is searched like D:\\정리
+[[index_only]]
+path = ${JSON.stringify(ORG)}
+recursive = true
 `,
 );
 fs.writeFileSync(

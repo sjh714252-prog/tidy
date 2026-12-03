@@ -148,7 +148,7 @@ await sleep(800);
 const query = async (q, wait = 2500) => {
   await search.locator(".search-input").fill(q);
   await sleep(wait);
-  const items = await search.locator(".results li").allInnerTexts();
+  const items = await search.locator(".results li[data-i]").allInnerTexts();
   const foot = await search.locator(".search-foot").innerText();
   return { items, foot };
 };

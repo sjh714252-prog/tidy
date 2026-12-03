@@ -440,6 +440,18 @@ pre.toml { font-size: 12px; background: var(--surface); padding: 6px 8px; border
 .results li { padding: 6px 12px; cursor: default; border-bottom: 1px solid var(--line-2); }
 .results li.sel { background: var(--accent-soft); box-shadow: inset 3px 0 var(--accent); }
 .results li.empty { color: var(--muted); border: none; }
+/* (0.21.0) Groups: 파일 이름 · 폴더 · 내용에만 있음 · NAS */
+.results li.group-head { position: sticky; top: 0; z-index: 1; padding: 3px 12px; font-size: 11px; font-weight: 600; color: var(--muted); background: var(--surface-2); border-bottom: 1px solid var(--line); }
+.results li.group-head .count { margin-left: 6px; font-weight: 400; }
+.r-icon { margin-right: 6px; font-size: 13px; }
+.search { position: relative; }
+.grip { position: absolute; z-index: 5; }
+.grip-e { top: 0; right: 0; width: 5px; height: 100%; cursor: ew-resize; }
+.grip-w { top: 0; left: 0; width: 5px; height: 100%; cursor: ew-resize; }
+.grip-s { left: 0; bottom: 0; height: 5px; width: 100%; cursor: ns-resize; }
+.grip-sw { left: 0; bottom: 0; width: 14px; height: 14px; cursor: nesw-resize; }
+.grip-se { right: 0; bottom: 0; width: 14px; height: 14px; cursor: nwse-resize; background: linear-gradient(135deg, transparent 50%, var(--line) 50%, var(--line) 60%, transparent 60%, transparent 70%, var(--line) 70%, var(--line) 80%, transparent 80%); }
+.search-foot { cursor: move; user-select: none; }
 .r-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .r-dir { font-family: var(--mono); font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; }
 .preview { flex: 1; padding: 10px 14px; overflow-y: auto; }

@@ -106,7 +106,7 @@ let movedPath = null;
   await s.waitForSelector(".search-input");
   await s.locator(".search-input").fill("보안점검");
   await sleep(1500);
-  const names = await s.locator(".results li").allInnerTexts();
+  const names = await s.locator(".results li[data-i]").allInnerTexts();
   const hit = names.find((n) => n.includes("보안점검"));
   const marks = await s.locator(".results li mark").count();
   ok(5, "검색 결과 + 하이라이트", !!hit && marks > 0, `hits=${names.length} marks=${marks} ${hit ?? ""}`);

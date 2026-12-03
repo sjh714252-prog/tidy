@@ -159,7 +159,7 @@ const sec = main.locator("[data-testid=security-section]");
   const s = await ctx.newPage();
   await s.goto("http://localhost:1420/#/search");
   await s.locator(".search-input").fill("영업팀");
-  const found = await waitFor(async () => (await s.locator(".results li").count()) > 0 && (await s.locator(".results li").first().innerText()).includes(".csv.zip"), 10000);
+  const found = await waitFor(async () => (await s.locator(".results li[data-i]").count()) > 0 && (await s.locator(".results li[data-i]").first().innerText()).includes(".csv.zip"), 10000);
   ok("D", "검색: 본문 단어로 zip 찾음", found, await s.locator(".results").innerText().catch(() => ""));
   ok("D", "검색: 🔒 배지", await s.locator(".results li [data-testid=lock-badge]").first().isVisible().catch(() => false));
   const note = await s.locator("[data-testid=lock-note]").innerText().catch(() => "");

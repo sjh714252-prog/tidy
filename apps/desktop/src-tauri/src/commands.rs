@@ -348,6 +348,27 @@ pub async fn search(
     .await
 }
 
+/// (0.21.0) Folders whose name has the search words, shown in their own
+/// group after the files whose name matched (SPEC §14.32).
+#[tauri::command]
+pub async fn search_folders(
+    app: AppHandle,
+    query: String,
+    limit: Option<u32>,
+    customer: Option<String>,
+) -> CmdResult<Vec<tidy_core::search::FolderHit>> {
+    blocking(move || {
+        let Some(q) = customer_query(&app, &query, customer.as_deref()) else {
+            return Ok(Vec::new());
+        };
+        let limit = limit.unwrap_or(30) as usize;
+        app.state::<AppState>().with_search(false, |store| {
+            tidy_core::search::search_folders(store, &q, limit, MARK_START, MARK_END)
+        })
+    })
+    .await
+}
+
 /// (0.19.1) [중단] / Esc / closing the search window: stop the search
 /// still running in the background (before, it ran on and every later
 /// search waited behind it).
