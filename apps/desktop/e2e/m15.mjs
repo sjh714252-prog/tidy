@@ -77,7 +77,7 @@ await sleep(1000);
   await s.waitForSelector(".search-input");
   await s.locator(".search-input").fill("가람정보");
   await sleep(1500);
-  const rows = await s.locator(".results li").allInnerTexts();
+  const rows = await s.locator(".results li[data-i]").allInnerTexts();
   ok(
     "B",
     "'가람정보'(그림 속 글자) → 캡처·스캔 PDF 둘 다",

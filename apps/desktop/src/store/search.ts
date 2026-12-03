@@ -1,10 +1,12 @@
 import { create } from "zustand";
 import * as ipc from "../ipc/commands";
-import type { NasHit, SearchHit, SemanticStatus } from "../ipc/types";
+import type { FolderHit, NasHit, SearchHit, SemanticStatus } from "../ipc/types";
 
 interface SearchState {
   query: string;
   hits: SearchHit[];
+  /** (0.21.0) Folders whose name has the words. */
+  folders: FolderHit[];
   selected: number;
   loading: boolean;
   /** Waiting for the words + meaning results (after the word results). */
@@ -45,10 +47,37 @@ let nasTimer: ReturnType<typeof setTimeout> | undefined;
 /** NAS answers over the network: asked once typing pauses. */
 const NAS_DELAY_MS = 300;
 
-/** This PC's results, then the NAS ones (selection runs over both). */
-export function allHits(s: { hits: SearchHit[]; nasHits: NasHit[] }): (SearchHit | NasHit)[] {
-  return s.nasHits.length ? [...s.hits, ...s.nasHits] : s.hits;
+/**
+ * (0.21.0) What the list shows, in groups (SPEC §14.32): files whose name
+ * matched, then folders whose name matched, then files where only the
+ * body matched, then the NAS. Selection runs over all of them.
+ */
+export type Group = "name" | "folder" | "body" | "nas";
+export type Row =
+  | { group: "name" | "body"; kind: "file"; hit: SearchHit }
+  | { group: "folder"; kind: "folder"; folder: FolderHit }
+  | { group: "nas"; kind: "nas"; hit: NasHit };
+
+export const GROUP_LABEL: Record<Group, string> = {
+  name: "파일 이름",
+  folder: "폴더",
+  body: "내용에만 있음",
+  nas: "NAS",
+};
+
+const inName = (h: SearchHit) => h.matchedIn === "name" || h.matchedIn === "both" || h.matchedIn === "filter";
+
+export function rows(s: { hits: SearchHit[]; folders: FolderHit[]; nasHits: NasHit[] }): Row[] {
+  return [
+    ...s.hits.filter(inName).map((hit): Row => ({ group: "name", kind: "file", hit })),
+    ...s.folders.map((folder): Row => ({ group: "folder", kind: "folder", folder })),
+    ...s.hits.filter((h) => !inName(h)).map((hit): Row => ({ group: "body", kind: "file", hit })),
+    ...s.nasHits.map((hit): Row => ({ group: "nas", kind: "nas", hit })),
+  ];
 }
+
+/** Path of a row (NAS: its NAS path). */
+export const rowPath = (r: Row) => (r.kind === "folder" ? r.folder.path : r.hit.path);
 
 export function isNasHit(h: SearchHit | NasHit): h is NasHit {
   return "nas" in h;
@@ -61,6 +90,7 @@ const SEMANTIC_DELAY_MS = 450;
 export const useSearch = create<SearchState>((set, get) => ({
   query: "",
   hits: [],
+  folders: [],
   selected: 0,
   loading: false,
   semanticLoading: false,
@@ -114,7 +144,7 @@ export const useSearch = create<SearchState>((set, get) => ({
     clearTimeout(nasTimer);
     const gen = ++generation;
     if (!query.trim()) {
-      set({ hits: [], selected: 0, loading: false, semanticLoading: false, error: null, mode: null, note: null, nasHits: [], nasLoading: false, nasErrors: [] });
+      set({ hits: [], folders: [], selected: 0, loading: false, semanticLoading: false, error: null, mode: null, note: null, nasHits: [], nasLoading: false, nasErrors: [] });
       return;
     }
     // Customer folders are this PC's; with that filter the NAS is not asked.
@@ -143,6 +173,14 @@ export const useSearch = create<SearchState>((set, get) => ({
       } catch (e) {
         if (gen === generation && !merged) set({ hits: [], loading: false, error: String(e) });
       }
+      // Folders after the words (one search at a time in the app).
+      if (gen !== generation) return;
+      try {
+        const folders = await ipc.searchFolders(query, 30, customer);
+        if (gen === generation) set({ folders });
+      } catch {
+        if (gen === generation) set({ folders: [] });
+      }
     }, FTS_DELAY_MS);
     if (get().semantic?.state === "off") return;
     semTimer = setTimeout(async () => {
@@ -152,8 +190,9 @@ export const useSearch = create<SearchState>((set, get) => ({
         const r = await ipc.searchSemantic(query, 50, customer);
         if (gen !== generation) return;
         merged = true;
-        const keep = get().hits[get().selected]?.path;
-        const at = keep ? r.hits.findIndex((h) => h.path === keep) : -1;
+        const was = rows(get())[get().selected];
+        const keep = was ? rowPath(was) : undefined;
+        const at = keep ? rows({ ...get(), hits: r.hits }).findIndex((x) => rowPath(x) === keep) : -1;
         set({
           hits: r.hits,
           selected: at >= 0 ? at : 0,
@@ -172,7 +211,7 @@ export const useSearch = create<SearchState>((set, get) => ({
   },
   move: (delta) => {
     const { selected } = get();
-    const n = allHits(get()).length;
+    const n = rows(get()).length;
     if (!n) return;
     set({ selected: (selected + delta + n) % n });
   },

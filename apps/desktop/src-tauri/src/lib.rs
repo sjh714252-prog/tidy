@@ -101,6 +101,7 @@ pub fn run() {
             security_cmds::spawn_open_sweeper(&handle);
             about::spawn_daily_check(&handle);
             watch::pending_changed(&handle, true);
+            windows::restore_search_size(&handle);
             #[cfg(debug_assertions)]
             devbridge::start(&handle);
             if first_run {
@@ -122,9 +123,13 @@ pub fn run() {
                 api.prevent_close();
                 let _ = window.hide();
             }
-            // The search window behaves like a launcher: gone on blur.
+            // The search window behaves like a launcher: gone on blur
+            // (not while it is being resized, 0.21.0).
             WindowEvent::Focused(false) if window.label() == "search" => {
-                let _ = window.hide();
+                windows::search_blurred(window);
+            }
+            WindowEvent::Resized(size) if window.label() == "search" => {
+                windows::search_resized(window, *size);
             }
             _ => {}
         })
@@ -138,6 +143,7 @@ pub fn run() {
             commands::search,
             commands::search_semantic,
             commands::stop_search,
+            commands::search_folders,
             onboarding::wizard_info,
             onboarding::preview_rules,
             onboarding::finish_onboarding,

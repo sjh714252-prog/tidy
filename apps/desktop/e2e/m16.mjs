@@ -153,7 +153,7 @@ await sleep(1000);
   await s.waitForSelector(".search-input");
   await s.locator(".search-input").fill("화이트보드");
   await sleep(1500);
-  const rows = await s.locator(".results li").allInnerTexts();
+  const rows = await s.locator(".results li[data-i]").allInnerTexts();
   ok("C", "'화이트보드'(사진 설명에만 있음) → 회의 사진.png", rows.some((r) => r.includes("회의 사진.png")), rows.join(" / ").replace(/\n/g, " "));
   ok("C", "'사진 설명' 표시", (await s.locator("[data-testid=vision-badge]").count()) >= 1);
   await s.screenshot({ path: `${SHOT}/m16-C-search.png` });

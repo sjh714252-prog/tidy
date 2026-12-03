@@ -1,6 +1,7 @@
 // Typed wrappers for every Tauri command (src-tauri/src/commands.rs).
 import { inTauri, invoke } from "./transport";
 import type {
+  FolderHit,
   JobInfo,
   EmptyRemoveResult,
   AboutInfo,
@@ -76,6 +77,10 @@ export const showWindow = (which: string) => invoke<void>("show_window", { which
 export const search = (query: string, limit = 50, customer: string | null = null) =>
   invoke<SearchHit[]>("search", { query, limit, customer });
 /** Words + meaning; falls back to words only (with a note) without a model. */
+/** (0.21.0) Folders whose name has the words (their own group in the list). */
+export const searchFolders = (query: string, limit = 30, customer: string | null = null) =>
+  invoke<FolderHit[]>("search_folders", { query, limit, customer });
+
 /** (0.19.1) Stop the search still running in the app (중단 · Esc · 닫기). */
 export const stopSearch = () => invoke<void>("stop_search");
 

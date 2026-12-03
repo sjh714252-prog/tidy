@@ -147,6 +147,20 @@ export interface CustomerStat {
 /** "semantic" = found by meaning only (no word matched). */
 export type MatchedIn = "name" | "content" | "both" | "filter" | "semantic";
 
+/** (0.21.0) A folder whose name has the search words (SPEC §14.32). */
+export interface FolderHit {
+  path: string;
+  name: string;
+  /** Name with matches wrapped in MARK_START / MARK_END. */
+  nameHighlight: string;
+  /** Indexed files anywhere under it. */
+  files: number;
+  /** Newest file under it (Unix seconds). */
+  mtime: number;
+  /** Levels below its watch folder / organized root. */
+  depth: number;
+}
+
 export interface SearchHit {
   path: string;
   name: string;

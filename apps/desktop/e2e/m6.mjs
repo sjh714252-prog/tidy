@@ -107,7 +107,7 @@ const evStart = (await events(1e9)).next;
   await s.goto("http://localhost:1420/#/search");
   await s.locator(".search-input").fill("nas-small");
   await sleep(1500);
-  const names = await s.locator(".results li").allInnerTexts();
+  const names = await s.locator(".results li[data-i]").allInnerTexts();
   const prev = await s.locator(".preview").innerText().catch(() => "");
   ok("C", "이름으로 검색됨", names.some((n) => n.includes("nas-small")), names.join(" | ").slice(0, 100));
   ok("C", "본문은 인덱싱 안 됨(메타만) → 본문 일치 없음/본문 없음", /본문/.test(prev), prev.replace(/\n/g, " | ").slice(0, 120));
