@@ -93,6 +93,8 @@ export const useSearch = create<SearchState>((set, get) => ({
     clearTimeout(semTimer);
     clearTimeout(nasTimer);
     const busy = get().loading || get().semanticLoading || get().nasLoading;
+    // The app stops it too: left running, it held up the next search.
+    if (get().loading || get().semanticLoading) void ipc.stopSearch().catch(() => {});
     set({ loading: false, semanticLoading: false, nasLoading: false, stopped: busy });
   },
   loadCustomers: async () => {

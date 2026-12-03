@@ -342,12 +342,19 @@ pub async fn search(
             return Ok(Vec::new());
         }
         let state = app.state::<AppState>();
-        let store = state.read_store.lock().unwrap_or_else(|e| e.into_inner());
-        let store = store.as_ref().ok_or("DB가 열려 있지 않습니다")?;
-        let hits = fts_search(store, &q, &search_opts(limit)).map_err(|e| e.to_string())?;
+        let hits = state.with_search(true, |store| fts_search(store, &q, &search_opts(limit)))?;
         Ok(hits.into_iter().map(hit_dto).collect())
     })
     .await
+}
+
+/// (0.19.1) [중단] / Esc / closing the search window: stop the search
+/// still running in the background (before, it ran on and every later
+/// search waited behind it).
+#[tauri::command]
+pub async fn stop_search(app: AppHandle) -> CmdResult<()> {
+    app.state::<AppState>().stop_search();
+    Ok(())
 }
 
 /// (M12) The query, limited to a customer's folders when one is chosen;
@@ -414,9 +421,8 @@ pub async fn search_semantic(
             }
             None => {
                 let state = app.state::<AppState>();
-                let store = state.read_store.lock().unwrap_or_else(|e| e.into_inner());
-                let store = store.as_ref().ok_or("DB가 열려 있지 않습니다")?;
-                let mut out = hybrid_search(store, None, &q, &opts).map_err(|e| e.to_string())?;
+                let mut out =
+                    state.with_search(false, |store| hybrid_search(store, None, &q, &opts))?;
                 out.note = state
                     .semantic
                     .lock()

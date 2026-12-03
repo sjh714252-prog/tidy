@@ -167,6 +167,9 @@ fn ok<T: serde::Serialize>(v: T) -> Result<Value, String> {
     serde_json::to_value(v).map_err(|e| e.to_string())
 }
 
+/// How the last `debug_endless_search` ended (e2e fix-search E).
+static ENDLESS: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 /// Same functions the Tauri IPC handler calls, keyed by command name.
 async fn dispatch(app: AppHandle, cmd: &str, args: Value) -> Result<Value, String> {
     match cmd {
@@ -189,6 +192,7 @@ async fn dispatch(app: AppHandle, cmd: &str, args: Value) -> Result<Value, Strin
             arg(&args, "customer")?,
         )
         .await?),
+        "stop_search" => ok(commands::stop_search(app).await?),
         "semantic_status" => ok(commands::semantic_status(app).await?),
         // M15: text recognition.
         "ocr_status" => ok(crate::ocr::ocr_status(app).await?),
@@ -515,6 +519,23 @@ async fn dispatch(app: AppHandle, cmd: &str, args: Value) -> Result<Value, Strin
             });
             ok(true)
         }
+        // e2e fix-search E (0.19.1): a search that would run for hours
+        // (huge index) — [중단] must stop it in the app, not just on screen.
+        // `debug_endless_result` = how it ended (null while running).
+        "debug_endless_search" => {
+            *ENDLESS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            let app = app.clone();
+            std::thread::spawn(move || {
+                use tauri::Manager;
+                let state = app.state::<crate::state::AppState>();
+                let r = state.with_search(false, |st| st.endless_query_for_test());
+                tracing::info!("debug_endless_search: {r:?}");
+                *ENDLESS.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some(r.err().unwrap_or_default());
+            });
+            ok(true)
+        }
+        "debug_endless_result" => ok(ENDLESS.lock().unwrap_or_else(|e| e.into_inner()).clone()),
         "debug_hold_lock" => {
             let ms: u64 = arg(&args, "ms")?;
             let which: String = arg(&args, "which")?;
@@ -524,7 +545,7 @@ async fn dispatch(app: AppHandle, cmd: &str, args: Value) -> Result<Value, Strin
                 let state = app.state::<crate::state::AppState>();
                 let wait = std::time::Duration::from_millis(ms);
                 if which == "search" {
-                    let _s = state.read_store.lock();
+                    let _s = state.search_store.lock();
                     std::thread::sleep(wait);
                 } else {
                     let _inner = state.lock_inner();

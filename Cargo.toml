@@ -6,7 +6,7 @@ members = ["crates/tidy-core", "crates/tidy-cli"]
 exclude = ["apps/desktop/src-tauri"]
 
 [workspace.package]
-version = "0.19.0"
+version = "0.19.1"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/sjh714252-prog/tidy"
@@ -26,7 +26,7 @@ chrono = { version = "0.4", features = ["serde"] }
 dirs = "5"
 tempfile = "3"
 notify = "8"
-rusqlite = { version = "0.40", features = ["bundled"] }
+rusqlite = { version = "0.40", features = ["bundled", "hooks"] }
 regex = "1"
 globset = "0.4"
 blake3 = "1"

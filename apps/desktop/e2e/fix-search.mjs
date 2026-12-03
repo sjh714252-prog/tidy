@@ -4,6 +4,9 @@
 //      still answers (it reads through its own connection)
 //   C. a slow search shows [중단]; clicking it stops waiting; Esc does too
 //   D. ✕ closes the window (stops whatever is running)
+//   E. (0.19.1) a search that would never end (huge index) stops in the
+//      app: by stop_search ([중단]·Esc·✕ send it), and by a newer query,
+//      which then answers at once instead of queueing behind it
 // Fixtures: fix-search.setup.mjs.
 //
 // Run: S=/tmp/tidy-e2e bash e2e/run-headless.sh fix-search
@@ -36,8 +39,10 @@ await waitFor(async () => (await bridge("search", { query: "견적서", limit: 5
 
 const s = await ctx.newPage();
 const nasCalls = [];
+const stopCalls = [];
 s.on("request", (r) => {
   if (r.url().includes("/invoke/nas_search")) nasCalls.push(r.url());
+  if (r.url().includes("/invoke/stop_search")) stopCalls.push(r.url());
 });
 await s.goto("http://localhost:1420/#/search");
 await s.waitForSelector(".search-input");
@@ -104,6 +109,31 @@ const rows = s.locator(".results li[data-i]");
   // Typing again searches again
   await input.fill("견적서 ");
   ok("C", "검색어를 고치면 다시 찾음", await waitFor(async () => (await rows.count()) > 0, 5000, 100));
+}
+
+// E. (0.19.1) the app's search really stops (a stand-in for a search
+// over a huge index that would run for hours)
+{
+  const ended = () => bridge("debug_endless_result", {});
+  // [중단] / Esc / ✕ → stop_search stops it in the app
+  await bridge("debug_endless_search", {});
+  await sleep(500);
+  ok("E", "끝나지 않는 검색이 돌고 있음", (await ended()) === null);
+  await bridge("stop_search", {});
+  ok("E", "stop_search로 앱의 검색이 멈춤", await waitFor(async () => (await ended()) === "검색을 멈췄습니다", 3000, 50));
+  // A newer query stops the one still running and answers at once
+  await input.fill("");
+  await sleep(300);
+  await bridge("debug_endless_search", {});
+  await sleep(300);
+  const t1 = Date.now();
+  await input.fill("가람정보");
+  const found = await waitFor(async () => (await rows.count()) > 0, 5000, 50);
+  ok("E", "새 검색어가 앞 검색을 멈추고 바로 답함", found && Date.now() - t1 < 3000, `${Date.now() - t1}ms`);
+  ok("E", "앞 검색은 멈춤", (await ended()) === "검색을 멈췄습니다");
+  // The [중단] button tells the app too (C above clicked it)
+  ok("E", "[중단]·Esc가 앱에 stop_search를 보냄", stopCalls.length >= 2, `${stopCalls.length}번`);
+  await s.screenshot({ path: path.join(SHOT, "fix-search-E.png") });
 }
 
 // D. ✕ closes the window

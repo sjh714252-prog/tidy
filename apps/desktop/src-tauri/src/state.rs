@@ -9,15 +9,24 @@
 //! config from `cfg_view` and the database through their own connection
 //! (`read_store`, WAL lets it read while the mover writes). A long job shows
 //! itself in `job` (0.18.1).
+//!
+//! Search has a connection of its own (`search_store`, 0.19.1): a search
+//! never queues behind another screen's read, a newer search or [중단]
+//! interrupts the one still running, and none runs past
+//! [`SEARCH_TIME_LIMIT`].
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use tidy_core::config::Config;
 use tidy_core::mover::{ExpectedMoves, Mover};
-use tidy_core::store::Store;
+use tidy_core::store::{InterruptHandle, Store, StoreError};
+
+/// A search running longer than this stops with a hint to narrow it.
+pub const SEARCH_TIME_LIMIT: Duration = Duration::from_secs(20);
 
 pub struct AppState {
     pub config_path: PathBuf,
@@ -26,6 +35,10 @@ pub struct AppState {
     cfg_view: RwLock<Config>,
     /// Read-only use: the screens' own database connection (`None` = no DB).
     pub read_store: Mutex<Option<Store>>,
+    /// The search window's own connection (`None` = no DB).
+    pub search_store: Mutex<Option<Store>>,
+    /// Interrupts the query running on `search_store`.
+    search_stop: Mutex<Option<InterruptHandle>>,
     /// The long job holding `inner` now (apply / undo…), for the windows.
     pub job: Mutex<Option<crate::job::JobDto>>,
     pub expected: Arc<ExpectedMoves>,
@@ -74,6 +87,8 @@ impl AppState {
             }),
             cfg_view: RwLock::new(Config::default()),
             read_store: Mutex::new(None),
+            search_store: Mutex::new(None),
+            search_stop: Mutex::new(None),
             job: Mutex::new(None),
             expected,
             watch: Mutex::new(None),
@@ -122,10 +137,20 @@ impl AppState {
             slot.handle = handle;
             slot.off = off;
         }
-        let search = mover
-            .as_ref()
-            .and_then(|_| Store::open(&cfg.store.db_path()).ok());
-        *self.read_store.lock().unwrap_or_else(|e| e.into_inner()) = search;
+        let open = || {
+            mover
+                .as_ref()
+                .and_then(|_| Store::open(&cfg.store.db_path()).ok())
+        };
+        let read = open();
+        *self.read_store.lock().unwrap_or_else(|e| e.into_inner()) = read;
+        // Stop a search still running on the old connection first, or the
+        // swap below would wait for it.
+        self.stop_search();
+        let search = open();
+        *self.search_stop.lock().unwrap_or_else(|e| e.into_inner()) =
+            search.as_ref().map(Store::interrupt_handle);
+        *self.search_store.lock().unwrap_or_else(|e| e.into_inner()) = search;
         *self.cfg_view.write().unwrap_or_else(|e| e.into_inner()) = cfg.clone();
         let mut inner = self.lock_inner();
         inner.cfg = cfg;
@@ -146,6 +171,50 @@ impl AppState {
     /// for reads.
     pub fn reader(&self) -> MutexGuard<'_, Option<Store>> {
         self.read_store.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Stop the search running now, if any ([중단], Esc, closing the window).
+    pub fn stop_search(&self) {
+        if let Some(h) = self
+            .search_stop
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            h.interrupt();
+        }
+    }
+
+    /// Run `f` on the search connection, within [`SEARCH_TIME_LIMIT`].
+    /// `replace`: a newer query first stops the search still running (it
+    /// would only make this one wait; its answer is dropped anyway).
+    pub fn with_search<T>(
+        &self,
+        replace: bool,
+        f: impl FnOnce(&Store) -> Result<T, StoreError>,
+    ) -> Result<T, String> {
+        if replace {
+            self.stop_search();
+        }
+        let guard = self.search_store.lock().unwrap_or_else(|e| e.into_inner());
+        let store = guard.as_ref().ok_or("DB가 열려 있지 않습니다")?;
+        let started = Instant::now();
+        let _ = store.set_deadline(Some(started + SEARCH_TIME_LIMIT));
+        let out = f(store);
+        let _ = store.set_deadline(None);
+        out.map_err(|e| {
+            if !e.is_interrupted() {
+                e.to_string()
+            } else if started.elapsed() >= SEARCH_TIME_LIMIT {
+                tracing::warn!("검색이 {}초를 넘어 멈춤", SEARCH_TIME_LIMIT.as_secs());
+                format!(
+                    "검색이 {}초를 넘어 멈췄습니다 — 낱말을 더 붙이거나 ext:pdf · in:폴더로 좁혀 보세요",
+                    SEARCH_TIME_LIMIT.as_secs()
+                )
+            } else {
+                "검색을 멈췄습니다".into()
+            }
+        })
     }
 
     /// The current config. Does not wait for `inner` (a long apply).

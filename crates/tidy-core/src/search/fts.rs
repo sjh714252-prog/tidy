@@ -10,6 +10,7 @@
 use std::path::Path;
 
 use rusqlite::types::Value;
+use rusqlite::OptionalExtension;
 use serde::Serialize;
 
 use super::query::Query;
@@ -102,19 +103,17 @@ pub fn search(
         (None, None) => None,
     };
 
+    // (0.19.1) Rank first, mark afterwards. `snippet()`/`highlight()` read
+    // and re-tokenize a file's whole text; in the ranking query SQLite ran
+    // them for *every* match before sorting, so a common word ("사업자",
+    // "사") over tens of thousands of indexed files took minutes per
+    // keystroke. Now only the `limit` hits shown get them (SPEC §14.31).
     match &primary {
         Some((table, m)) => {
             sql.push_str(&format!(
-                "SELECT {FILE_COLS}, COALESCE(highlight({table}, 0, ?, ?), f.name) AS hl_name, \
-                 COALESCE(snippet({table}, 1, ?, ?, '…', ?), '') AS snip, \
-                 bm25({table}, 3.0, 1.0) AS rank \
+                "SELECT {FILE_COLS}, bm25({table}, 3.0, 1.0) AS rank \
                  FROM {table} JOIN files f ON f.id = {table}.rowid WHERE {table} MATCH ?"
             ));
-            params.push(opts.mark_start.clone().into());
-            params.push(opts.mark_end.clone().into());
-            params.push(opts.mark_start.clone().into());
-            params.push(opts.mark_end.clone().into());
-            params.push(i64::from(opts.snippet_tokens).into());
             params.push(m.clone().into());
             if *table == "files_fts" {
                 if let Some(w) = &word_match {
@@ -127,7 +126,7 @@ pub fn search(
         }
         None => {
             sql.push_str(&format!(
-                "SELECT {FILE_COLS}, f.name AS hl_name, '' AS snip, 0.0 AS rank FROM files f WHERE 1"
+                "SELECT {FILE_COLS}, 0.0 AS rank FROM files f WHERE 1"
             ));
         }
     }
@@ -141,27 +140,86 @@ pub fn search(
     });
     params.push((opts.limit as i64).into());
 
-    let mut stmt = store.conn().prepare(&sql)?;
-    let rows = stmt.query_map(rusqlite::params_from_iter(params), |r| {
-        let file = crate::store::file_from_row(r)?;
-        let name_highlight: String = r.get(17)?;
-        let snippet: String = r.get(18)?;
-        let rank: f64 = r.get(19)?;
-        Ok((file, name_highlight, snippet, rank))
-    })?;
+    let ranked: Vec<(FileRecord, f64)> = {
+        let mut stmt = store.conn().prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(params), |r| {
+            Ok((crate::store::file_from_row(r)?, r.get::<_, f64>(17)?))
+        })?;
+        rows.collect::<Result<_, _>>()?
+    };
 
-    let mut hits = Vec::new();
-    for row in rows {
-        let (file, name_highlight, snippet, rank) = row?;
+    let Some((table, m)) = &primary else {
+        return Ok(ranked
+            .into_iter()
+            .map(|(file, rank)| SearchHit {
+                name_highlight: file.name.clone(),
+                file,
+                matched_in: MatchedIn::Filter,
+                snippet: String::new(),
+                rank,
+                similarity: None,
+            })
+            .collect());
+    };
+
+    // One row by rowid: FTS5 answers `MATCH ... AND rowid = ?` directly.
+    // Long texts (logs up to `max_text_chars`) are excerpted here instead:
+    // `snippet()` would tokenize all of them.
+    let mut mark = store.conn().prepare(&format!(
+        "SELECT COALESCE(highlight({table}, 0, ?1, ?2), ''), \
+                CASE WHEN length(CAST(f.content AS BLOB)) > ?6 THEN NULL \
+                     ELSE COALESCE(snippet({table}, 1, ?1, ?2, '…', ?3), '') END, \
+                length(CAST(f.content AS BLOB)) > ?6 \
+         FROM {table} JOIN files f ON f.id = {table}.rowid \
+         WHERE {table} MATCH ?4 AND {table}.rowid = ?5"
+    ))?;
+    let mut body = store
+        .conn()
+        .prepare("SELECT content FROM files WHERE id = ?1")?;
+    let mut hits = Vec::with_capacity(ranked.len());
+    for (file, rank) in ranked {
+        let (name_highlight, snippet, long) = mark
+            .query_row(
+                rusqlite::params![
+                    opts.mark_start,
+                    opts.mark_end,
+                    i64::from(opts.snippet_tokens),
+                    m,
+                    file.id,
+                    LONG_TEXT_BYTES,
+                ],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                        r.get::<_, Option<bool>>(2)?.unwrap_or(false),
+                    ))
+                },
+            )
+            .optional()?
+            .unwrap_or_default();
+        let snippet = match snippet {
+            Some(s) => s,
+            None if long => {
+                let text: Option<String> = body.query_row([file.id], |r| r.get(0))?;
+                text.map(|t| excerpt(&t, &q.terms, opts))
+                    .unwrap_or_default()
+            }
+            None => String::new(),
+        };
+        let name_highlight = if name_highlight.is_empty() {
+            file.name.clone()
+        } else {
+            name_highlight
+        };
         let in_name = name_highlight.contains(opts.mark_start.as_str());
         let in_body = snippet.contains(opts.mark_start.as_str());
-        let matched_in = match (primary.is_some(), in_name, in_body) {
-            (false, _, _) => MatchedIn::Filter,
-            (true, true, true) => MatchedIn::Both,
-            (true, true, false) => MatchedIn::Name,
-            (true, false, true) => MatchedIn::Content,
-            // Hybrid case: the short term matched via the word table only.
-            (true, false, false) => MatchedIn::Content,
+        let matched_in = match (in_name, in_body) {
+            (true, true) => MatchedIn::Both,
+            (true, false) => MatchedIn::Name,
+            // Hybrid case (false, false): the short term matched via the
+            // word table only.
+            (false, _) => MatchedIn::Content,
         };
         hits.push(SearchHit {
             file,
@@ -173,6 +231,61 @@ pub fn search(
         });
     }
     Ok(hits)
+}
+
+/// Texts longer than this (bytes) get [`excerpt`] instead of FTS5 `snippet()`.
+const LONG_TEXT_BYTES: i64 = 64 * 1024;
+
+/// Characters of context before the first match in [`excerpt`].
+const EXCERPT_BEFORE: usize = 40;
+
+/// A `snippet()`-like excerpt of a long text, found by a plain
+/// case-insensitive scan: the window around the first term found, every
+/// term in it marked. Cheap where FTS5 would tokenize the whole text.
+fn excerpt(text: &str, terms: &[String], opts: &SearchOptions) -> String {
+    let needles: Vec<Vec<char>> = terms
+        .iter()
+        .map(|t| t.chars().flat_map(char::to_lowercase).collect::<Vec<_>>())
+        .filter(|n| !n.is_empty() && n.iter().any(|c| c.is_alphanumeric()))
+        .collect();
+    if needles.is_empty() {
+        return String::new();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let at = |i: usize, n: &[char]| {
+        i + n.len() <= chars.len()
+            && chars[i..i + n.len()]
+                .iter()
+                .zip(n)
+                .all(|(c, n)| c.to_lowercase().eq(std::iter::once(*n)) || c == n)
+    };
+    let Some(first) = (0..chars.len()).find(|&i| needles.iter().any(|n| at(i, n))) else {
+        return String::new();
+    };
+    let width = (opts.snippet_tokens as usize).max(4) * 6;
+    let start = first.saturating_sub(EXCERPT_BEFORE);
+    let end = (start + width).min(chars.len());
+    let mut out = String::new();
+    if start > 0 {
+        out.push('…');
+    }
+    let mut i = start;
+    while i < end {
+        if let Some(n) = needles.iter().filter(|n| at(i, n)).max_by_key(|n| n.len()) {
+            out.push_str(&opts.mark_start);
+            out.extend(&chars[i..i + n.len()]);
+            out.push_str(&opts.mark_end);
+            i += n.len();
+        } else {
+            let c = chars[i];
+            out.push(if c.is_control() { ' ' } else { c });
+            i += 1;
+        }
+    }
+    if i < chars.len() {
+        out.push('…');
+    }
+    out
 }
 
 /// Ids of all files passing `q`'s filters, or `None` when it has none
@@ -382,5 +495,73 @@ mod tests {
         assert_eq!(names(&s, &inside), ["a.pdf", "b.txt"]);
         let other = format!("in:\"{}\"", root().with_file_name("other").display());
         assert_eq!(names(&s, &other), Vec::<String>::new());
+    }
+    /// (0.19.1) Long texts get a cheap excerpt around the match, with the
+    /// same markers, instead of FTS5 `snippet()` over all of them.
+    #[test]
+    fn long_text_excerpt() {
+        let mut body = "로그 INFO connection ok\n".repeat(4000);
+        body.push_str("거래처 사업자등록번호 123-45-67890 확인");
+        body.push_str(&" 끝".repeat(200));
+        assert!(body.len() as i64 > LONG_TEXT_BYTES);
+        let s = store_with(&[("agent.log", &body), ("짧은.txt", "사업자 정보")]);
+        let hits = search(&s, &Query::parse("사업자"), &SearchOptions::default()).unwrap();
+        assert_eq!(hits.len(), 2);
+        let long = hits.iter().find(|h| h.file.name == "agent.log").unwrap();
+        assert_eq!(long.matched_in, MatchedIn::Content);
+        assert!(long.snippet.contains("[사업자]"), "{}", long.snippet);
+        assert!(long.snippet.starts_with('…') && long.snippet.ends_with('…'));
+        assert!(long.snippet.chars().count() < 400, "{}", long.snippet);
+        // Short terms (word table) too, case-insensitively.
+        let hits = search(&s, &Query::parse("info 거래"), &SearchOptions::default()).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(
+            hits[0].snippet.contains("[INFO]") || hits[0].snippet.contains("[거래]"),
+            "{}",
+            hits[0].snippet
+        );
+    }
+
+    /// (0.19.1) Many matches: only `limit` come back, best first, each
+    /// with its own highlight.
+    #[test]
+    fn common_word_many_matches() {
+        let docs: Vec<(String, String)> = (0..300)
+            .map(|i| (format!("문서_{i}.txt"), format!("본문 {i} 사업자 내용")))
+            .chain([("사업자등록증.pdf".to_string(), "사업자 사업자".to_string())])
+            .collect();
+        let refs: Vec<(&str, &str)> = docs.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+        let s = store_with(&refs);
+        let opts = SearchOptions {
+            limit: 20,
+            ..Default::default()
+        };
+        let hits = search(&s, &Query::parse("사업자"), &opts).unwrap();
+        assert_eq!(hits.len(), 20);
+        assert_eq!(hits[0].file.name, "사업자등록증.pdf");
+        assert_eq!(hits[0].matched_in, MatchedIn::Both);
+        assert!(hits.windows(2).all(|w| w[0].rank <= w[1].rank));
+        assert!(hits[1..].iter().all(|h| h.snippet.contains("[사업자]")));
+    }
+
+    /// (0.19.1) A deadline already past stops the query with an
+    /// "interrupted" error (the app's search time limit).
+    #[test]
+    fn deadline_interrupts() {
+        let docs: Vec<(String, String)> = (0..2000)
+            .map(|i| (format!("f{i}.txt"), format!("사업자 {i}")))
+            .collect();
+        let refs: Vec<(&str, &str)> = docs.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+        let s = store_with(&refs);
+        s.set_deadline(Some(std::time::Instant::now())).unwrap();
+        let e = search(&s, &Query::parse("사업자"), &SearchOptions::default()).unwrap_err();
+        assert!(e.is_interrupted(), "{e}");
+        s.set_deadline(None).unwrap();
+        assert_eq!(
+            search(&s, &Query::parse("사업자"), &SearchOptions::default())
+                .unwrap()
+                .len(),
+            50
+        );
     }
 }

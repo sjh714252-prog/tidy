@@ -17,6 +17,7 @@ pub use models::{
     MoveLogEntry, MoveOp, NewFile, NewMove, NewPending, OcrState, PendingEntry, PendingSource,
     TextStatus, VisionState,
 };
+pub use rusqlite::InterruptHandle;
 
 pub(crate) use db::now as now_unix;
 pub(crate) use files::file_from_row;
