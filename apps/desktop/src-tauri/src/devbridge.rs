@@ -193,6 +193,7 @@ async fn dispatch(app: AppHandle, cmd: &str, args: Value) -> Result<Value, Strin
         )
         .await?),
         "stop_search" => ok(commands::stop_search(app).await?),
+        "search_index_state" => ok(commands::search_index_state(app).await?),
         "search_folders" => ok(commands::search_folders(
             app,
             arg(&args, "query")?,

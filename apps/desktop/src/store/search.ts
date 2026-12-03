@@ -18,6 +18,10 @@ interface SearchState {
   note: string | null;
   semantic: SemanticStatus | null;
   error: string | null;
+  /** (0.21.2) The index is being re-scanned: results may be missing. */
+  indexNote: string | null;
+  /** (0.21.2) Search again (index re-scan finished). */
+  refresh: () => void;
   /** (M18) Results from connected NAS agents, listed after this PC's. */
   nasHits: NasHit[];
   nasLoading: boolean;
@@ -99,6 +103,7 @@ export const useSearch = create<SearchState>((set, get) => ({
   note: null,
   semantic: null,
   error: null,
+  indexNote: null,
   nasHits: [],
   nasLoading: false,
   nasErrors: [],
@@ -144,7 +149,7 @@ export const useSearch = create<SearchState>((set, get) => ({
     clearTimeout(nasTimer);
     const gen = ++generation;
     if (!query.trim()) {
-      set({ hits: [], folders: [], selected: 0, loading: false, semanticLoading: false, error: null, mode: null, note: null, nasHits: [], nasLoading: false, nasErrors: [] });
+      set({ hits: [], folders: [], selected: 0, loading: false, semanticLoading: false, error: null, mode: null, note: null, indexNote: null, nasHits: [], nasLoading: false, nasErrors: [] });
       return;
     }
     // Customer folders are this PC's; with that filter the NAS is not asked.
@@ -170,6 +175,19 @@ export const useSearch = create<SearchState>((set, get) => ({
       try {
         const hits = await ipc.search(query, 50, customer);
         if (gen === generation && !merged) set({ hits, selected: 0, loading: false, error: null, mode: "fts" });
+        // (0.21.2) Gone files were dropped / the index is catching up.
+        void ipc
+          .searchIndexState()
+          .then((s) => {
+            if (gen !== generation) return;
+            const gone = s.pruned ? `없어진 파일 ${s.pruned}개 뺌` : "";
+            set({
+              indexNote: s.indexing
+                ? `${gone ? gone + " · " : ""}인덱스 새로 훑는 중 — 끝나면 다시 찾음`
+                : gone || null,
+            });
+          })
+          .catch(() => {});
       } catch (e) {
         if (gen === generation && !merged) set({ hits: [], loading: false, error: String(e) });
       }
@@ -208,6 +226,12 @@ export const useSearch = create<SearchState>((set, get) => ({
         if (gen === generation) set({ semanticLoading: false, note: String(e) });
       }
     }, SEMANTIC_DELAY_MS);
+  },
+  refresh: () => {
+    const { query, selected } = get();
+    if (!query.trim()) return;
+    get().setQuery(query);
+    set({ selected });
   },
   move: (delta) => {
     const { selected } = get();

@@ -143,6 +143,7 @@ pub fn run() {
             commands::search,
             commands::search_semantic,
             commands::stop_search,
+            commands::search_index_state,
             commands::search_folders,
             onboarding::wizard_info,
             onboarding::preview_rules,

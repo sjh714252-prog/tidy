@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useRef } from "react";
 import { hideCurrentWindow, inTauri } from "../ipc/transport";
 import * as ipc from "../ipc/commands";
-import { onFocusSearch } from "../ipc/events";
+import { onFocusSearch, onStatus } from "../ipc/events";
 import { GROUP_LABEL, isNasHit, rows as listRows, useSearch, type Row } from "../store/search";
 import { Highlight } from "../components/Highlight";
 import { formatSize, formatTime } from "../components/format";
@@ -46,6 +46,8 @@ export function SearchWindow() {
     mode,
     natural,
     note,
+    indexNote,
+    refresh,
     semantic,
     error,
     setQuery,
@@ -72,6 +74,14 @@ export function SearchWindow() {
     void refreshSemantic();
     void loadCustomers();
     void loadNas();
+    // (0.21.2) An index re-scan finished: search again, so files found at
+    // their new place show up without retyping.
+    const unStatus = onStatus(() => {
+      if (useSearch.getState().indexNote?.includes("훑는 중"))
+        void ipc.searchIndexState().then((s) => {
+          if (!s.indexing && useSearch.getState().indexNote?.includes("훑는 중")) refresh();
+        });
+    });
     const un = onFocusSearch(() => {
       focus();
       void refreshSemantic();
@@ -80,6 +90,7 @@ export function SearchWindow() {
     });
     return () => {
       void un.then((f) => f());
+      void unStatus.then((f) => f());
     };
   }, []);
 
@@ -359,6 +370,12 @@ export function SearchWindow() {
               : ""}
           {nasHits.length > 0 && ` · NAS ${nasHits.length}건`}
           {nasLoading && " · NAS 찾는 중…"}
+          {indexNote && !loading && (
+            <span data-testid="index-note" title="탐색기에서 옮기거나 지운 파일은 인덱스에서 빼고, 새 자리는 다시 훑어 찾습니다">
+              {" "}
+              · {indexNote}
+            </span>
+          )}
           {stopped && !busy && <span data-testid="search-stopped">{list.length ? " · " : ""}검색 멈춤</span>}
           {busy && (
             <button type="button" className="link search-stop" data-testid="search-stop" onClick={stop} title="Esc">

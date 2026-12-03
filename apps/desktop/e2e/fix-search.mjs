@@ -8,6 +8,8 @@
 //      folder row's preview, the resize grip
 //   G. (0.21.1) a file / folder deleted in Explorer leaves the list (and
 //      the index) on the next search
+//   H. (0.21.2) a whole tree moved in Explorer: more stale hits than three
+//      pages — the real files below still show, with a note
 //   E. (0.19.1) a search that would never end (huge index) stops in the
 //      app: by stop_search ([중단]·Esc·✕ send it), and by a newer query,
 //      which then answers at once instead of queueing behind it
@@ -195,6 +197,38 @@ const rows = s.locator(".results li[data-i]");
   const db = await bridge("search", { query: "사업자등록증", limit: 10 });
   ok("G", "인덱스에서도 빠짐", db.length === 0, JSON.stringify(db.map((h) => h.name)));
   await s.screenshot({ path: path.join(SHOT, "fix-search-G.png") });
+}
+
+// H. (0.21.2) a folder of 200 name matches moved in Explorer: the first
+// pages are all stale; the search keeps dropping them until real files
+// show (0.21.1 stopped after three pages and showed "파일 0건")
+{
+  const OLD = path.join(ORG, "특부가사업자");
+  fs.mkdirSync(OLD, { recursive: true });
+  for (let i = 0; i < 200; i++) fs.writeFileSync(path.join(OLD, `사업자 신고 ${String(i).padStart(3, "0")}.txt`), `신고 ${i}`);
+  await bridge("index_now", {});
+  ok("H", "200개가 인덱스에 들어감", await waitFor(async () => (await bridge("search", { query: "사업자 신고", limit: 300 })).length >= 200, 60000));
+  const NEW = path.join(ORG, "기타", "특부가사업자");
+  fs.mkdirSync(path.dirname(NEW), { recursive: true });
+  fs.renameSync(OLD, NEW);
+  await input.fill("");
+  await sleep(200);
+  await input.fill("사업자");
+  await waitFor(async () => (await rows.count()) > 0, 10000, 100);
+  await sleep(500);
+  const names = (await rows.allInnerTexts()).join(" | ").replace(/\n/g, " ");
+  ok("H", "옮겨 간 파일 200개 아래의 진짜 파일이 나옴", names.includes("회의 메모.txt"), names.slice(0, 200));
+  const f = await foot2();
+  ok("H", "아래줄에 '없어진 파일 N개 뺌'", /없어진 파일 \d+개 뺌/.test(f), f);
+  await s.screenshot({ path: path.join(SHOT, "fix-search-H.png") });
+  await bridge("index_now", {});
+  const found = await waitFor(async () => (await bridge("search", { query: "사업자 신고", limit: 300 })).length >= 200, 60000);
+  await input.fill("");
+  await sleep(200);
+  await input.fill("사업자");
+  await waitFor(async () => (await rows.count()) > 0, 10000, 100);
+  const after = (await rows.allInnerTexts()).join(" | ");
+  ok("H", "다시 훑은 뒤 새 자리의 파일이 나옴", found && after.includes("사업자 신고"), after.slice(0, 120).replace(/\n/g, " "));
 }
 
 // D. ✕ closes the window

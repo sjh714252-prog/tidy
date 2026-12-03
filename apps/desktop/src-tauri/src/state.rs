@@ -39,6 +39,8 @@ pub struct AppState {
     pub search_store: Mutex<Option<Store>>,
     /// Interrupts the query running on `search_store`.
     search_stop: Mutex<Option<InterruptHandle>>,
+    /// (0.21.2) Gone files the last word search dropped from the index.
+    pub search_pruned: std::sync::atomic::AtomicUsize,
     /// The long job holding `inner` now (apply / undo…), for the windows.
     pub job: Mutex<Option<crate::job::JobDto>>,
     pub expected: Arc<ExpectedMoves>,
@@ -89,6 +91,7 @@ impl AppState {
             read_store: Mutex::new(None),
             search_store: Mutex::new(None),
             search_stop: Mutex::new(None),
+            search_pruned: std::sync::atomic::AtomicUsize::new(0),
             job: Mutex::new(None),
             expected,
             watch: Mutex::new(None),
